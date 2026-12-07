@@ -8,9 +8,7 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::estimates::make_budget;
-use crate::{EstimatesReport, LogicalCounts, estimate_frontier, estimate_resources};
-use resource_estimator::estimates::Overhead;
+use crate::{EstimatesReport, Gate, GateCounts, RepetitionArchitecture, make_budget};
 
 /// Resource estimator for Alice & Bob's architecture (cats + repetition code).
 #[derive(Parser)]
@@ -91,25 +89,22 @@ where
     )
     .expect("Clap should have caught that!");
 
-    let count = match args.command {
+    let counts = match args.command {
         Commands::File { filename } => {
-            LogicalCounts::from_qsharp(filename).map_err(anyhow::Error::msg)?
+            GateCounts::from_qsharp(filename).map_err(anyhow::Error::msg)?
         }
-        Commands::Resources { qubits, cx, ccx } => LogicalCounts::new(qubits, cx, ccx),
+        Commands::Resources { qubits, cx, ccx } => GateCounts::new(qubits)
+            .with(Gate::Cx, cx)
+            .with(Gate::Ccx, ccx),
     };
-    let num_magic_states = count
-        .num_magic_states(&budget, 0)
-        .map_err(anyhow::Error::msg)?;
-    if num_magic_states == 0 {
-        anyhow::bail!("The number of CCX gates must be > 0");
-    }
+    let architecture = RepetitionArchitecture::default();
 
     if args.frontier {
-        let reports: Vec<EstimatesReport> =
-            estimate_frontier(count, &budget, args.max_physical_qubits)?
-                .iter()
-                .map(EstimatesReport::from)
-                .collect();
+        let reports: Vec<EstimatesReport> = architecture
+            .frontier(&counts, &budget, args.max_physical_qubits)?
+            .iter()
+            .map(EstimatesReport::from)
+            .collect();
         for r in &reports {
             println!("{r}");
         }
@@ -117,7 +112,7 @@ where
             std::fs::write(path, serde_json::to_string_pretty(&reports)?)?;
         }
     } else {
-        let result = estimate_resources(count, &budget, args.max_physical_qubits)?;
+        let result = architecture.estimate(&counts, &budget, args.max_physical_qubits)?;
         let report = EstimatesReport::from(&result);
         println!("{report}");
         if let Some(path) = args.json {

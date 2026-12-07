@@ -1,64 +1,67 @@
 #![warn(missing_docs)]
-//! Resource estimator for a cat-based quantum processor using repetition code
-//! and preparation of Toffoli magical states by fault-tolerant measurement.
+//! Resource estimator for a cat-based quantum processor.
 //!
-//! Hypothesis on the architecture, hardware and code performances are based on
-//! É. Gouzien et al.'s article (<https://arxiv.org/abs/2302.06639>) and code
-//! (<https://github.com/ElieGouzien/elliptic_log_cat/tree/master>).
+//! The estimation is split into layers:
+//! - an algorithm is made of [`Block`]s, such as [`GateCounts`], composed with
+//!   [`Seq`], [`Par`] and [`Repeat`],
+//! - blocks give a [`LogicalCost`] from the gate costs of an
+//!   [`InstructionSet`],
+//! - an [`Architecture`] turns the logical cost into an [`Estimate`] of the
+//!   physical resources.
 //!
-//! ### Notations:
-//! - κ₁: one photon loss rate
-//! - κ₂: two photons loss rate
-//! - |α|²: average number of photons
+//! An architecture has one model for each part of the machine. Each model is
+//! a trait, so it can be replaced:
+//! - [`NoiseModel`]: noise of the physical cat qubits,
+//! - [`Code`]: error correction code,
+//! - [`InstructionSet`]: cost of the logical gates on the code,
+//! - [`FactoryModel`]: magic state factories,
+//! - [`Layout`]: placement of the qubits and factories, routing included.
 //!
-//! ### Assumes:
-//! - architecture as described in
-//!   [arXiv:2302.06639](https://arxiv.org/abs/2302.06639)
-//! - 1/κ₂ = 100 ns
-//! - κ₁/κ₂ = 1e-5
-//! - no saturation of bit-flip
-//! - simplified gate counting, when translating from Q# (no consequences for
-//!   modular arithmetic circuits, approximation in general):
-//!   * 1-qubit Clifford gates are free
-//!   * CX, CY, CZ are count as CX
-//!   * no parallelism considered
+//! [`RepetitionArchitecture`] uses the models of É. Gouzien et al.
+//! ([arXiv:2302.06639](https://arxiv.org/abs/2302.06639)):
+//! - κ₁/κ₂ = 1e-5 and 1/κ₂ = 100 ns,
+//! - repetition code,
+//! - Toffoli magic states prepared by fault-tolerant measurement,
+//! - simplified gate costs:
+//!   - 1-qubit gates are free,
+//!   - CY and CZ cost one CX,
+//!   - there is no parallelism.
 //!
-//! ### Takes:
-//! - specification of the algorithmic required resources, either entered
-//!   directly, either deduced from a Q# file (see `example/from_qsharp.rs`).
-//!   * number of logical qubits
-//!   * number of logical CX
-//!   * number of logical CCX
-//! - error budget:
-//!   * maximum total topological error probability
-//!   * maximum total error probability from magic states preparations
-//!   * maximum total error probability from rotations (unused)
-//! - optional maximum number of physical qubits
-//!
-//! ### Provides:
-//! - number of physical cat qubits
-//! - runtime
-//! - total error probability
-//! - Code parameters:
-//!     * repetition code distance
-//!     * average number of photons |α|² in each cat
-//! - fraction of qubits assigned to the magic state factory
+//! An estimate gives:
+//! - the number of physical cat qubits and the runtime,
+//! - the total error probability,
+//! - the code distance and |α|² of the algorithm qubits and of the factories,
+//! - the number of factories.
 //!
 //! *Author: Mathias Soeken*
 
-pub use code::RepetitionCode;
-pub use counter::LogicalCounts;
+pub use architecture::{Architecture, RepetitionArchitecture};
+pub use blocks::{Block, LogicalCost, MagicStateType, MagicStates, Par, Repeat, Seq};
+pub use code::{Code, CodeParameter, LogicalErrorRate, RepetitionCode};
+pub use estimate::{ErrorBudget, Estimate, EstimationError, FactoryPart, make_budget};
+pub use factories::{Factory, FactoryModel, ToffoliTable};
+pub use gates::{Gate, GateCounts};
+pub use instructions::{GateCost, InstructionSet, RepetitionInstructionSet};
+pub use layout::{Layout, RepetitionLayout};
+pub use noise::{K1K2Noise, NoiseModel};
 #[cfg(any(feature = "cli", feature = "python"))]
-pub use estimates::EstimatesReport;
-pub use estimates::{AliceAndBobEstimates, EstimationError, estimate_frontier, estimate_resources};
-pub use factories::ToffoliBuilder;
-pub use qubit::CatQubit;
+pub use report::EstimatesReport;
 
+pub mod architecture;
+pub mod blocks;
 pub mod code;
-pub mod counter;
-pub mod estimates;
+pub mod estimate;
 pub mod factories;
-pub mod qubit;
+pub mod gates;
+pub mod instructions;
+pub mod layout;
+pub mod noise;
+#[cfg(any(feature = "cli", feature = "python"))]
+pub mod report;
+
+mod heuristic;
+mod num;
+mod search;
 
 #[cfg(feature = "cli")]
 pub mod cli;

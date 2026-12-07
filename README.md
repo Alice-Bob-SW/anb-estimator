@@ -50,7 +50,7 @@ from anb_estimator import estimate_logical_counts, estimate_qsharp_file, estimat
 
 `estimate_from_qualtran` takes a Qualtran `Bloq`, `estimate_qsharp_file` a Q# file, and `estimate_logical_counts` explicit `(qubits, cx, ccx)`. See [Program description](#program-description) for details on these three input forms.
 
-All three take an optional `max_physical_qubits`, with the same behavior as the CLI option. They raise `ValueError` if no estimate fits.
+All three take an optional `max_physical_qubits`, with the same behavior as the CLI option. They raise `ValueError` if no estimate meets the error budget or fits within the cap.
 
 ## Rust crate
 
@@ -59,6 +59,20 @@ This is a standard Cargo crate, and where the CLI actually lives. `cargo build -
 The crate can also be used as a library in any Rust project. `examples/elliptic_log.rs` and `examples/from_qsharp.rs` show two ways to call it directly:
 - `cargo run --example=elliptic_log`: resources for the elliptic curve discrete logarithm problem (bit size 256, window size 18), as in [arXiv:2302.06639](https://arxiv.org/abs/2302.06639).
 - `cargo run --example=from_qsharp`: equivalent to `cargo run -- --error-budget 0.0005 0.0005 0.0 file qsharp/Adder.qs`.
+
+### Code structure
+
+An algorithm is a `Block` (for example `GateCounts`, or `Seq`, `Par` and `Repeat` of blocks). A block gives a `LogicalCost` from the gate costs of an `InstructionSet`. An `Architecture` turns this cost into an `Estimate`. It has one model for each part of the machine, and each model is a trait:
+
+| Trait | Role | Implementation (`RepetitionArchitecture`) |
+| --- | --- | --- |
+| `NoiseModel` (`src/noise.rs`) | Noise of the cat qubits | `K1K2Noise` |
+| `Code` (`src/code.rs`) | Error correction code | `RepetitionCode` |
+| `InstructionSet` (`src/instructions.rs`) | Cost of the logical gates | `RepetitionInstructionSet` |
+| `FactoryModel` (`src/factories.rs`) | Magic state factories | `ToffoliTable` |
+| `Layout` (`src/layout.rs`) | Placement and routing | `RepetitionLayout` |
+
+`src/search.rs` builds the frontier. Without a qubit cap, `src/heuristic.rs` chooses the single estimate with the heuristic of the Microsoft resource estimator.
 
 ## Working on this repo (Pixi)
 
@@ -85,11 +99,11 @@ Based on these, the purpose of the program is to predict the physical resource p
 
 In practice, the machine’s execution costs, particularly energy costs, will depend heavily on the choice of easily adjustable machine parameters, such as the average number of photons per cat qubit, the distance of the repetition codes used to implement error correction, and the number of magic-state factories to provide. The program is precisely designed to calculate machine parameters that significantly reduce the combined product of the costs associated with parameter choices and the physical resource costs.
 
-A physical resource cost, defined here as a number of physical qubits and a computation time on an Alice & Bob quantum machine, is computed at fixed parameters with Microsoft Azure Q# resource estimator.
+A physical resource cost, defined here as a number of physical qubits and a computation time on an Alice & Bob quantum machine, is computed at fixed parameters (see [Code structure](#code-structure)).
 To do so, it uses the logical-to-physical mapping described in:
 - [arXiv:2311.05801](https://arxiv.org/abs/2311.05801) for the base Q# Resource Estimator model,
 - [arXiv:2302.06639](https://arxiv.org/abs/2302.06639) for Alice & Bob architecture parameters regarding the cat qubit (average number of photons $\alpha^2$), the repetition code (code distance), and the different choices of magic state factories allowed,
-- the function `logical_depth` from `src/counter.rs` for the logical_depths attributed to `cx` and `ccx` gates in the sense of [arXiv:2311.05801](https://arxiv.org/abs/2311.05801), i.e. how many logical cycles are necessary for their executions.
+- `RepetitionInstructionSet` in `src/instructions.rs` for the number of logical cycles of each gate, i.e. the logical depth in the sense of [arXiv:2311.05801](https://arxiv.org/abs/2311.05801).
 
 The program's output then consists of:
 - Resources:
@@ -128,7 +142,7 @@ Using other gate types should result in a runtime error for being not implemente
 For further reading:
 - language syntax: Q# reference ([Std.Intrinsic](https://learn.microsoft.com/en-us/qsharp/api/qsharp-lang/std.intrinsic/?source=recommendations), [Std.Canon | Microsoft Learn](https://learn.microsoft.com/en-us/qsharp/api/qsharp-lang/std.canon/), [Std.Measurement | Microsoft Learn](https://learn.microsoft.com/en-us/qsharp/api/qsharp-lang/std.measurement/))
 - list of primitives supported by Q#: source code [qdk/source/compiler/qsc\_eval/src/backend.rs  · microsoft/qdk](https://github.com/microsoft/qdk/blob/571815d2ac9459c472a6c2b56de34eab5f22f08f/source/compiler/qsc_eval/src/backend.rs#L173)
-- exact implementation of our rules: local file `counter.rs`
+- exact implementation of our rules: `src/gates.rs` (counting) and `src/instructions.rs` (costs)
 
 ### In Qualtran code
 

@@ -3,10 +3,9 @@
 //! `examples/elliptic_log.rs` and `examples/from_qsharp.rs`.
 
 use anb_estimator::{
-    AliceAndBobEstimates, EstimatesReport, LogicalCounts, ToffoliBuilder, code::CodeParameter,
-    estimate_resources,
+    Block, CodeParameter, ErrorBudget, EstimatesReport, Gate, GateCounts, MagicStateType,
+    RepetitionArchitecture,
 };
-use resource_estimator::estimates::ErrorBudget;
 
 fn assert_close(actual: f64, expected: f64, relative_tolerance: f64) {
     assert!(
@@ -45,8 +44,10 @@ fn gate_counts_formula() {
     assert_eq!(ccx_count, 324_359_510);
 }
 
-fn estimate(count: LogicalCounts, budget: &ErrorBudget) -> EstimatesReport {
-    let result = estimate_resources(count, budget, None).expect("estimation should succeed");
+fn estimate(counts: &dyn Block, budget: &ErrorBudget) -> EstimatesReport {
+    let result = RepetitionArchitecture::default()
+        .estimate(counts, budget, None)
+        .expect("estimation should succeed");
     EstimatesReport::from(&result)
 }
 
@@ -63,17 +64,23 @@ fn estimate(count: LogicalCounts, budget: &ErrorBudget) -> EstimatesReport {
 #[allow(clippy::similar_names, clippy::float_cmp)]
 fn ecdlp_256_bit_matches_paper_at_its_own_parameters() {
     let (qubit_count, cx_count, ccx_count) = ecdlp_counts(256, 18);
-    let count = LogicalCounts::new(qubit_count, cx_count, ccx_count);
+    let counts = GateCounts::new(qubit_count)
+        .with(Gate::Cx, cx_count)
+        .with(Gate::Ccx, ccx_count);
+    let architecture = RepetitionArchitecture::default();
 
     // Table III factory i=12: d=19, alpha^2=17.35.
-    let factory = ToffoliBuilder::default().factories()[12].clone();
-    let result = AliceAndBobEstimates::from_fixed_parameters(
-        count,
-        CodeParameter::new(13, 19.0),
-        factory,
-        84,
-    )
-    .expect("should build estimate");
+    let factory = architecture
+        .factories(MagicStateType::Toffoli)
+        .expect("valid noise")
+        .swap_remove(12);
+    let result = architecture
+        .evaluate(
+            &architecture.logical_cost(&counts),
+            CodeParameter::new(13, 19.0),
+            vec![(factory, 84)],
+        )
+        .expect("should build estimate");
     let report = EstimatesReport::from(&result);
 
     assert_eq!(report.physical_qubits, 126_260); // 126,133 in paper
@@ -89,16 +96,16 @@ fn ecdlp_256_bit_matches_paper_at_its_own_parameters() {
 /// cover ripple-carry adders.
 fn ripple_carry_adder_from_qsharp_is_stable() {
     let filename = format!("{}/qsharp/Adder.qs", env!("CARGO_MANIFEST_DIR"));
-    let count = LogicalCounts::from_qsharp(filename).expect("should read Q# file");
-    let budget = ErrorBudget::new(0.001 * 0.5, 0.001 * 0.5, 0.0);
-    let report = estimate(count, &budget);
+    let counts = GateCounts::from_qsharp(filename).expect("should read Q# file");
+    let report = estimate(&counts, &ErrorBudget::from_total(0.001));
 
     assert_eq!(report.physical_qubits, 13_427);
     assert_eq!(report.code_distance, 9);
     assert!((report.code_alpha2 - 14.0).abs() < 1e-9);
     assert_eq!(report.factories, 2);
-    assert_eq!(report.factories_distance, 5);
-    assert!((report.factories_alpha2 - 8.18).abs() < 1e-9);
+    assert_eq!(report.factories_distance, Some(5));
+    let factories_alpha2 = report.factories_alpha2.expect("has factories");
+    assert!((factories_alpha2 - 8.18).abs() < 1e-9);
     assert_close(report.total_error, 0.000_193_407_374_140_844_32, 1e-9);
     assert_close(report.runtime_seconds, 0.013_297_5, 1e-6);
 }

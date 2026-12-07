@@ -61,18 +61,12 @@ ARBITRARY_CIRCUIT_WARN = (
 
 def _check_logical_counts(logical_counts: LogicalCounts) -> LogicalCounts:
     """
-    Ensure the logical counts are usable for Toffoli-factory estimation.
+    Ensure the logical counts have at least one qubit.
 
-    `LogicalCounts` itself already guarantees non-negative integer fields
-    (its constructor validates that); this only checks the additional
-    business constraints that this specific estimation needs.
+    The `LogicalCounts` constructor already checks that the fields are non-negative integers.
     """
     if logical_counts.qubit_count == 0:
         raise ValueError("The number of qubits must be > 0")
-    if logical_counts.ccx_count == 0:
-        raise ValueError(
-            "The number of CCX gates must be > 0"
-        )  # Rust panics if the number of factories is 0.
 
     return logical_counts
 
@@ -105,7 +99,7 @@ def estimate_logical_counts(
         FullResults: The estimation results as an FullResults dataclass.
 
     Raises:
-        ValueError: If no estimate fits within `max_physical_qubits`.
+        ValueError: If no estimate meets the error budget, or none fits within `max_physical_qubits`.
     """
     # --- validate inputs ---
     _safe_counts = _check_logical_counts(logical_counts)
@@ -152,7 +146,7 @@ def estimate_from_qualtran(
         FullResults: The estimation results as an FullResults dataclass.
 
     Raises:
-        ValueError: If no estimate fits within `max_physical_qubits`.
+        ValueError: If no estimate meets the error budget, or none fits within `max_physical_qubits`.
     """
     # --- validate bloq ---
     if not isinstance(bloq, Bloq):
@@ -201,7 +195,7 @@ def estimate_qsharp_file(
         FullResults: The estimation results as an FullResults dataclass.
 
     Raises:
-        ValueError: If no estimate fits within `max_physical_qubits`.
+        ValueError: If no estimate meets the error budget, or none fits within `max_physical_qubits`.
     """
     # --- validate inputs ---
     if not isinstance(file_path, str):

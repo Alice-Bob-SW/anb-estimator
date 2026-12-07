@@ -7,11 +7,9 @@
 use num_traits::FromPrimitive;
 use pyo3::prelude::*; // brings Python, PyResult, PyModule, Bound, etc.
 
-use crate::estimates::fastest_index;
-use crate::estimates::make_budget;
+use crate::estimate::fastest_index;
 use crate::{
-    EstimatesReport, EstimationError, LogicalCounts as InternalLogicalCounts, estimate_frontier,
-    estimate_resources,
+    EstimatesReport, EstimationError, Gate, GateCounts, RepetitionArchitecture, make_budget,
 };
 
 /// Python-visible logical counts, either extracted from a Q# program or built
@@ -26,7 +24,8 @@ pub struct LogicalCounts {
     /// Number of (algorithm) logical qubits allocated by the interpreter.
     #[pyo3(get)]
     qubit_count: u64,
-    /// Number of logical CX-equivalent two-qubit gates (including CY/CZ and SWAP→3×CX).
+    /// Number of logical CX-equivalent two-qubit gates: CX, CY and CZ count as
+    /// one, SWAP counts as 3.
     #[pyo3(get)]
     cx_count: u64,
     /// Number of logical CCX (Toffoli) gates.
@@ -73,15 +72,15 @@ impl LogicalCounts {
     }
 }
 
-/// Converts an internal [`InternalLogicalCounts`] reference into a Python-visible [`LogicalCounts`].
-///
-/// Copies only primitive fields; no heap sharing is required.
-impl From<&InternalLogicalCounts> for LogicalCounts {
-    fn from(c: &InternalLogicalCounts) -> Self {
+impl From<&GateCounts> for LogicalCounts {
+    fn from(c: &GateCounts) -> Self {
         Self {
-            qubit_count: c.qubit_count,
-            cx_count: c.cx_count,
-            ccx_count: c.ccx_count,
+            qubit_count: c.qubits(),
+            cx_count: c.count(Gate::Cx)
+                + c.count(Gate::Cy)
+                + c.count(Gate::Cz)
+                + 3 * c.count(Gate::Swap),
+            ccx_count: c.count(Gate::Ccx),
         }
     }
 }
@@ -115,12 +114,11 @@ impl FullResults {
 impl From<EstimationError> for PyErr {
     fn from(e: EstimationError) -> Self {
         match e {
-            EstimationError::MaxPhysicalQubitsTooSmall { .. } => {
-                pyo3::exceptions::PyValueError::new_err(e.to_string())
-            }
-            EstimationError::Estimator(_) => {
-                pyo3::exceptions::PyRuntimeError::new_err(e.to_string())
-            }
+            EstimationError::MaxPhysicalQubitsTooSmall { .. }
+            | EstimationError::LogicalBudgetTooSmall
+            | EstimationError::MagicStateBudgetTooSmall
+            | EstimationError::NoEstimate => pyo3::exceptions::PyValueError::new_err(e.to_string()),
+            _ => pyo3::exceptions::PyRuntimeError::new_err(e.to_string()),
         }
     }
 }
@@ -128,7 +126,7 @@ impl From<EstimationError> for PyErr {
 /// Runs the estimation shared by [`_estimate_qsharp_file`] and
 /// [`_estimate_logical_counts`].
 fn estimate(
-    counts: InternalLogicalCounts,
+    counts: &GateCounts,
     frontier: bool,
     error_total: Option<f64>,
     error_budget: Option<(f64, f64, f64)>,
@@ -136,29 +134,29 @@ fn estimate(
 ) -> PyResult<FullResults> {
     let budget = make_budget(error_total, error_budget)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-    let counts_py = LogicalCounts::from(&counts);
+    let architecture = RepetitionArchitecture::default();
 
     let (estimates, frontier) = if frontier {
-        let frontier = estimate_frontier(counts.clone(), &budget, max_physical_qubits)?;
+        let frontier = architecture.frontier(counts, &budget, max_physical_qubits)?;
         let estimates = if max_physical_qubits.is_some() {
             let fastest = fastest_index(&frontier).expect("frontier is not empty");
             EstimatesReport::from(&frontier[fastest])
         } else {
-            EstimatesReport::from(&estimate_resources(counts, &budget, None)?)
+            EstimatesReport::from(&architecture.estimate(counts, &budget, None)?)
         };
         (
             estimates,
             Some(frontier.iter().map(EstimatesReport::from).collect()),
         )
     } else {
-        let estimates = estimate_resources(counts, &budget, max_physical_qubits)?;
+        let estimates = architecture.estimate(counts, &budget, max_physical_qubits)?;
         (EstimatesReport::from(&estimates), None)
     };
 
     Ok(FullResults {
         estimates,
         frontier,
-        counts: counts_py,
+        counts: LogicalCounts::from(counts),
     })
 }
 
@@ -187,10 +185,10 @@ fn _estimate_qsharp_file(
     error_budget: Option<(f64, f64, f64)>,
     max_physical_qubits: Option<u64>,
 ) -> PyResult<FullResults> {
-    let counts = InternalLogicalCounts::from_qsharp(filename)
-        .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let counts =
+        GateCounts::from_qsharp(filename).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
     estimate(
-        counts,
+        &counts,
         frontier,
         error_total,
         error_budget,
@@ -227,7 +225,9 @@ fn _estimate_logical_counts(
     max_physical_qubits: Option<u64>,
 ) -> PyResult<FullResults> {
     estimate(
-        InternalLogicalCounts::new(qubits, cx, ccx),
+        &GateCounts::new(qubits)
+            .with(Gate::Cx, cx)
+            .with(Gate::Ccx, ccx),
         frontier,
         error_total,
         error_budget,

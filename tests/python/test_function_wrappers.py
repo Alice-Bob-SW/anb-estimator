@@ -124,16 +124,27 @@ def test_max_physical_qubits_input(estimate, value, error):
         estimate(frontier=False, error_total=0.1, max_physical_qubits=value)
 
 
-@pytest.mark.parametrize(
-    ("counts", "match"),
-    [
-        (LogicalCounts(0, 10, 10), "number of qubits"),
-        (LogicalCounts(10, 10, 0), "number of CCX"),
-    ],
-)
-def test_logical_counts_zero(counts, match):
-    with pytest.raises(ValueError, match=match):
-        estimate_logical_counts(counts, frontier=False, error_total=0.1)
+def test_logical_counts_zero_qubits():
+    with pytest.raises(ValueError, match="number of qubits"):
+        estimate_logical_counts(LogicalCounts(0, 10, 10), frontier=False, error_total=0.1)
+
+
+def test_logical_counts_without_ccx_needs_no_factory():
+    result = estimate_logical_counts(LogicalCounts(10, 10, 0), frontier=False, error_total=0.1)
+    assert result.estimates.factories == 0
+    assert result.estimates.factories_distance is None
+    assert result.estimates.factories_alpha2 is None
+
+
+@pytest.mark.parametrize("max_physical_qubits", [None, 10**9])
+def test_budget_too_small(max_physical_qubits):
+    with pytest.raises(ValueError, match="error budget"):
+        estimate_logical_counts(
+            COUNTS,
+            frontier=False,
+            error_budget=ErrorBudget(1e-30, 0.1, 0.0),
+            max_physical_qubits=max_physical_qubits,
+        )
 
 
 @pytest.mark.parametrize(
