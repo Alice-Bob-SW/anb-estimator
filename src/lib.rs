@@ -45,7 +45,9 @@ pub use instructions::{GateCost, InstructionSet, RepetitionInstructionSet};
 pub use layout::{Layout, RepetitionLayout};
 pub use noise::{K1K2Noise, NoiseModel};
 #[cfg(any(feature = "cli", feature = "python"))]
-pub use report::EstimatesReport;
+pub use report::{
+    EstimatesReport, FORMAT_VERSION, FullResults, LogicalCounts, MachineParameters, Resources,
+};
 
 pub mod architecture;
 pub mod blocks;

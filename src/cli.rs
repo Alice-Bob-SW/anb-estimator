@@ -8,7 +8,7 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::{EstimatesReport, Gate, GateCounts, RepetitionArchitecture, make_budget};
+use crate::{FullResults, Gate, GateCounts, make_budget};
 
 /// Resource estimator for Alice & Bob's architecture (cats + repetition code).
 #[derive(Parser)]
@@ -18,7 +18,8 @@ struct Cli {
     #[arg(short, long)]
     frontier: bool,
 
-    /// Also write the computed estimate(s) as JSON to this file.
+    /// Also write the results as JSON to this file: the chosen estimate, the
+    /// frontier with `--frontier`, the logical counts and the format version.
     #[arg(long, value_name = "FILE")]
     json: Option<PathBuf>,
 
@@ -97,27 +98,13 @@ where
             .with(Gate::Cx, cx)
             .with(Gate::Ccx, ccx),
     };
-    let architecture = RepetitionArchitecture::default();
-
-    if args.frontier {
-        let reports: Vec<EstimatesReport> = architecture
-            .frontier(&counts, &budget, args.max_physical_qubits)?
-            .iter()
-            .map(EstimatesReport::from)
-            .collect();
-        for r in &reports {
-            println!("{r}");
-        }
-        if let Some(path) = args.json {
-            std::fs::write(path, serde_json::to_string_pretty(&reports)?)?;
-        }
-    } else {
-        let result = architecture.estimate(&counts, &budget, args.max_physical_qubits)?;
-        let report = EstimatesReport::from(&result);
-        println!("{report}");
-        if let Some(path) = args.json {
-            std::fs::write(path, serde_json::to_string_pretty(&report)?)?;
-        }
+    let results = FullResults::new(&counts, &budget, args.frontier, args.max_physical_qubits)?;
+    match &results.frontier {
+        Some(frontier) => frontier.iter().for_each(|report| println!("{report}")),
+        None => println!("{}", results.estimate),
+    }
+    if let Some(path) = args.json {
+        std::fs::write(path, serde_json::to_string_pretty(&results)?)?;
     }
 
     Ok(())

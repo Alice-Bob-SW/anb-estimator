@@ -83,10 +83,11 @@ fn ecdlp_256_bit_matches_paper_at_its_own_parameters() {
         .expect("should build estimate");
     let report = EstimatesReport::from(&result);
 
-    assert_eq!(report.physical_qubits, 126_260); // 126,133 in paper
-    assert_eq!(report.runtime_hours, 7.573_722_061_388_889); // 7h in paper
-    assert_eq!(report.total_error, 0.159_004_101_637_505_58); // not in paper, just for regression test
-    let expected_runtime_hours = report.runtime_hours / (1.0 - report.total_error);
+    assert_eq!(report.resources.physical_qubits, 126_260); // 126,133 in paper
+    assert_eq!(report.resources.runtime_hours, 7.573_722_061_388_889); // 7h in paper
+    assert_eq!(report.resources.total_error, 0.159_004_101_637_505_58); // not in paper, just for regression test
+    let expected_runtime_hours =
+        report.resources.runtime_hours / (1.0 - report.resources.total_error);
     assert_close(expected_runtime_hours, 9.0, 0.01);
 }
 
@@ -99,13 +100,17 @@ fn ripple_carry_adder_from_qsharp_is_stable() {
     let counts = GateCounts::from_qsharp(filename).expect("should read Q# file");
     let report = estimate(&counts, &ErrorBudget::from_total(0.001));
 
-    assert_eq!(report.physical_qubits, 13_427);
-    assert_eq!(report.code_distance, 9);
-    assert!((report.code_alpha2 - 14.0).abs() < 1e-9);
-    assert_eq!(report.factories, 2);
-    assert_eq!(report.factories_distance, Some(5));
-    let factories_alpha2 = report.factories_alpha2.expect("has factories");
+    assert_eq!(report.resources.physical_qubits, 13_427);
+    assert_eq!(report.parameters.code_distance, 9);
+    assert!((report.parameters.code_alpha2 - 14.0).abs() < 1e-9);
+    assert_eq!(report.parameters.factories, 2);
+    assert_eq!(report.parameters.factories_distance, Some(5));
+    let factories_alpha2 = report.parameters.factories_alpha2.expect("has factories");
     assert!((factories_alpha2 - 8.18).abs() < 1e-9);
-    assert_close(report.total_error, 0.000_193_407_374_140_844_32, 1e-9);
-    assert_close(report.runtime_seconds, 0.013_297_5, 1e-6);
+    assert_close(
+        report.resources.total_error,
+        0.000_193_407_374_140_844_32,
+        1e-9,
+    );
+    assert_close(report.resources.runtime_seconds, 0.013_297_5, 1e-6);
 }

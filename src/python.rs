@@ -7,31 +7,10 @@
 use num_traits::FromPrimitive;
 use pyo3::prelude::*; // brings Python, PyResult, PyModule, Bound, etc.
 
-use crate::estimate::fastest_index;
 use crate::{
-    EstimatesReport, EstimationError, Gate, GateCounts, RepetitionArchitecture, make_budget,
+    EstimationError, Gate, GateCounts, make_budget,
+    report::{EstimatesReport, FullResults, LogicalCounts, MachineParameters, Resources},
 };
-
-/// Python-visible logical counts, either extracted from a Q# program or built
-/// directly by a Python caller.
-///
-/// Exposes a minimal, read-only view sufficient for downstream analysis in Python.
-/// Fields correspond to logical resources observed by the interpreter.
-#[pyclass(frozen, skip_from_py_object)]
-#[derive(Clone, Debug, serde::Serialize)]
-#[allow(clippy::struct_field_names)]
-pub struct LogicalCounts {
-    /// Number of (algorithm) logical qubits allocated by the interpreter.
-    #[pyo3(get)]
-    qubit_count: u64,
-    /// Number of logical CX-equivalent two-qubit gates: CX, CY and CZ count as
-    /// one, SWAP counts as 3.
-    #[pyo3(get)]
-    cx_count: u64,
-    /// Number of logical CCX (Toffoli) gates.
-    #[pyo3(get)]
-    ccx_count: u64,
-}
 
 #[pymethods]
 impl LogicalCounts {
@@ -70,29 +49,6 @@ impl LogicalCounts {
     fn __repr__(&self) -> String {
         format!("{self:?}")
     }
-}
-
-impl From<&GateCounts> for LogicalCounts {
-    fn from(c: &GateCounts) -> Self {
-        Self {
-            qubit_count: c.qubits(),
-            cx_count: c.count(Gate::Cx)
-                + c.count(Gate::Cy)
-                + c.count(Gate::Cz)
-                + 3 * c.count(Gate::Swap),
-            ccx_count: c.count(Gate::Ccx),
-        }
-    }
-}
-
-/// Bundles a single estimate with its optional frontier and the logical
-/// counts it was computed from: the full result of one estimation call.
-#[pyclass(frozen, get_all, skip_from_py_object)]
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct FullResults {
-    estimates: EstimatesReport,
-    frontier: Option<Vec<EstimatesReport>>,
-    counts: LogicalCounts,
 }
 
 #[pymethods]
@@ -134,30 +90,12 @@ fn estimate(
 ) -> PyResult<FullResults> {
     let budget = make_budget(error_total, error_budget)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-    let architecture = RepetitionArchitecture::default();
-
-    let (estimates, frontier) = if frontier {
-        let frontier = architecture.frontier(counts, &budget, max_physical_qubits)?;
-        let estimates = if max_physical_qubits.is_some() {
-            let fastest = fastest_index(&frontier).expect("frontier is not empty");
-            EstimatesReport::from(&frontier[fastest])
-        } else {
-            EstimatesReport::from(&architecture.estimate(counts, &budget, None)?)
-        };
-        (
-            estimates,
-            Some(frontier.iter().map(EstimatesReport::from).collect()),
-        )
-    } else {
-        let estimates = architecture.estimate(counts, &budget, max_physical_qubits)?;
-        (EstimatesReport::from(&estimates), None)
-    };
-
-    Ok(FullResults {
-        estimates,
+    Ok(FullResults::new(
+        counts,
+        &budget,
         frontier,
-        counts: LogicalCounts::from(counts),
-    })
+        max_physical_qubits,
+    )?)
 }
 
 /// Estimate resources from a Q# file and return both the best estimate and, optionally,
@@ -242,6 +180,20 @@ impl EstimatesReport {
     }
 }
 
+#[pymethods]
+impl MachineParameters {
+    fn __repr__(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+#[pymethods]
+impl Resources {
+    fn __repr__(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
 /// Runs the command-line interface against an explicit argument list.
 ///
 /// `args` must start with a program name, as in `sys.argv`. Backs the
@@ -279,6 +231,8 @@ fn anb_estimator(_py: Python, m: &Bound<PyModule>) -> PyResult<()> {
 
     // classes
     m.add_class::<EstimatesReport>()?;
+    m.add_class::<MachineParameters>()?;
+    m.add_class::<Resources>()?;
     m.add_class::<LogicalCounts>()?;
     m.add_class::<FullResults>()?;
 
