@@ -7,32 +7,10 @@
 use num_traits::FromPrimitive;
 use pyo3::prelude::*; // brings Python, PyResult, PyModule, Bound, etc.
 
-use crate::estimates::fastest_index;
-use crate::estimates::make_budget;
 use crate::{
-    EstimatesReport, EstimationError, LogicalCounts as InternalLogicalCounts, estimate_frontier,
-    estimate_resources,
+    EstimationError, Gate, GateCounts, make_budget,
+    report::{EstimatesReport, FullResults, LogicalCounts, MachineParameters, Resources},
 };
-
-/// Python-visible logical counts, either extracted from a Q# program or built
-/// directly by a Python caller.
-///
-/// Exposes a minimal, read-only view sufficient for downstream analysis in Python.
-/// Fields correspond to logical resources observed by the interpreter.
-#[pyclass(frozen, skip_from_py_object)]
-#[derive(Clone, Debug, serde::Serialize)]
-#[allow(clippy::struct_field_names)]
-pub struct LogicalCounts {
-    /// Number of (algorithm) logical qubits allocated by the interpreter.
-    #[pyo3(get)]
-    qubit_count: u64,
-    /// Number of logical CX-equivalent two-qubit gates (including CY/CZ and SWAP→3×CX).
-    #[pyo3(get)]
-    cx_count: u64,
-    /// Number of logical CCX (Toffoli) gates.
-    #[pyo3(get)]
-    ccx_count: u64,
-}
 
 #[pymethods]
 impl LogicalCounts {
@@ -73,29 +51,6 @@ impl LogicalCounts {
     }
 }
 
-/// Converts an internal [`InternalLogicalCounts`] reference into a Python-visible [`LogicalCounts`].
-///
-/// Copies only primitive fields; no heap sharing is required.
-impl From<&InternalLogicalCounts> for LogicalCounts {
-    fn from(c: &InternalLogicalCounts) -> Self {
-        Self {
-            qubit_count: c.qubit_count,
-            cx_count: c.cx_count,
-            ccx_count: c.ccx_count,
-        }
-    }
-}
-
-/// Bundles a single estimate with its optional frontier and the logical
-/// counts it was computed from: the full result of one estimation call.
-#[pyclass(frozen, get_all, skip_from_py_object)]
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct FullResults {
-    estimates: EstimatesReport,
-    frontier: Option<Vec<EstimatesReport>>,
-    counts: LogicalCounts,
-}
-
 #[pymethods]
 impl FullResults {
     fn __repr__(&self) -> String {
@@ -115,12 +70,11 @@ impl FullResults {
 impl From<EstimationError> for PyErr {
     fn from(e: EstimationError) -> Self {
         match e {
-            EstimationError::MaxPhysicalQubitsTooSmall { .. } => {
-                pyo3::exceptions::PyValueError::new_err(e.to_string())
-            }
-            EstimationError::Estimator(_) => {
-                pyo3::exceptions::PyRuntimeError::new_err(e.to_string())
-            }
+            EstimationError::MaxPhysicalQubitsTooSmall { .. }
+            | EstimationError::LogicalBudgetTooSmall
+            | EstimationError::MagicStateBudgetTooSmall
+            | EstimationError::NoEstimate => pyo3::exceptions::PyValueError::new_err(e.to_string()),
+            _ => pyo3::exceptions::PyRuntimeError::new_err(e.to_string()),
         }
     }
 }
@@ -128,7 +82,7 @@ impl From<EstimationError> for PyErr {
 /// Runs the estimation shared by [`_estimate_qsharp_file`] and
 /// [`_estimate_logical_counts`].
 fn estimate(
-    counts: InternalLogicalCounts,
+    counts: &GateCounts,
     frontier: bool,
     error_total: Option<f64>,
     error_budget: Option<(f64, f64, f64)>,
@@ -136,30 +90,12 @@ fn estimate(
 ) -> PyResult<FullResults> {
     let budget = make_budget(error_total, error_budget)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-    let counts_py = LogicalCounts::from(&counts);
-
-    let (estimates, frontier) = if frontier {
-        let frontier = estimate_frontier(counts.clone(), &budget, max_physical_qubits)?;
-        let estimates = if max_physical_qubits.is_some() {
-            let fastest = fastest_index(&frontier).expect("frontier is not empty");
-            EstimatesReport::from(&frontier[fastest])
-        } else {
-            EstimatesReport::from(&estimate_resources(counts, &budget, None)?)
-        };
-        (
-            estimates,
-            Some(frontier.iter().map(EstimatesReport::from).collect()),
-        )
-    } else {
-        let estimates = estimate_resources(counts, &budget, max_physical_qubits)?;
-        (EstimatesReport::from(&estimates), None)
-    };
-
-    Ok(FullResults {
-        estimates,
+    Ok(FullResults::new(
+        counts,
+        &budget,
         frontier,
-        counts: counts_py,
-    })
+        max_physical_qubits,
+    )?)
 }
 
 /// Estimate resources from a Q# file and return both the best estimate and, optionally,
@@ -187,10 +123,10 @@ fn _estimate_qsharp_file(
     error_budget: Option<(f64, f64, f64)>,
     max_physical_qubits: Option<u64>,
 ) -> PyResult<FullResults> {
-    let counts = InternalLogicalCounts::from_qsharp(filename)
-        .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+    let counts =
+        GateCounts::from_qsharp(filename).map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
     estimate(
-        counts,
+        &counts,
         frontier,
         error_total,
         error_budget,
@@ -227,7 +163,9 @@ fn _estimate_logical_counts(
     max_physical_qubits: Option<u64>,
 ) -> PyResult<FullResults> {
     estimate(
-        InternalLogicalCounts::new(qubits, cx, ccx),
+        &GateCounts::new(qubits)
+            .with(Gate::Cx, cx)
+            .with(Gate::Ccx, ccx),
         frontier,
         error_total,
         error_budget,
@@ -237,6 +175,20 @@ fn _estimate_logical_counts(
 
 #[pymethods]
 impl EstimatesReport {
+    fn __repr__(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+#[pymethods]
+impl MachineParameters {
+    fn __repr__(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+#[pymethods]
+impl Resources {
     fn __repr__(&self) -> String {
         format!("{self:?}")
     }
@@ -279,6 +231,8 @@ fn anb_estimator(_py: Python, m: &Bound<PyModule>) -> PyResult<()> {
 
     // classes
     m.add_class::<EstimatesReport>()?;
+    m.add_class::<MachineParameters>()?;
+    m.add_class::<Resources>()?;
     m.add_class::<LogicalCounts>()?;
     m.add_class::<FullResults>()?;
 

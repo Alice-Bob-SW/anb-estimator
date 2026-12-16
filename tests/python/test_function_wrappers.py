@@ -1,3 +1,4 @@
+import json
 import warnings
 from pathlib import Path
 
@@ -53,25 +54,25 @@ def test_readme_warning():
 @pytest.mark.parametrize("frontier", [False, True])
 def test_smoke_error_total(estimate, frontier):
     result = estimate(frontier=frontier, error_total=0.1)
-    assert result.estimates.physical_qubits > 0
+    assert result.estimate.resources.physical_qubits > 0
     assert (result.frontier is not None) == frontier
 
 
 @ALL_ENTRY_POINTS
 def test_smoke_error_budget(estimate):
     result = estimate(frontier=False, error_budget=ErrorBudget(0.05, 0.05, 0.0))
-    assert result.estimates.physical_qubits > 0
+    assert result.estimate.resources.physical_qubits > 0
 
 
 @ALL_ENTRY_POINTS
 @pytest.mark.parametrize("frontier", [False, True])
 def test_smoke_max_physical_qubits(estimate, frontier):
     uncapped = estimate(frontier=False, error_total=0.1)
-    cap = uncapped.estimates.physical_qubits
+    cap = uncapped.estimate.resources.physical_qubits
     result = estimate(frontier=frontier, error_total=0.1, max_physical_qubits=cap)
-    assert result.estimates.physical_qubits <= cap
+    assert result.estimate.resources.physical_qubits <= cap
     if frontier:
-        assert all(e.physical_qubits <= cap for e in result.frontier)
+        assert all(e.resources.physical_qubits <= cap for e in result.frontier)
 
 
 @ALL_ENTRY_POINTS
@@ -86,7 +87,17 @@ def test_default_error_budget_warns():
 
 
 def test_to_json():
-    assert '"physical_qubits"' in _estimate_counts(frontier=False, error_total=0.1).to_json()
+    output = json.loads(_estimate_counts(frontier=True, error_total=0.1).to_json())
+    assert output["format_version"] == 1
+    assert set(output) == {"format_version", "estimate", "frontier", "counts"}
+    assert set(output["estimate"]) == {"parameters", "resources"}
+    assert output["estimate"]["resources"]["physical_qubits"] > 0
+    assert len(output["frontier"]) > 0
+
+
+def test_to_json_without_frontier():
+    output = json.loads(_estimate_counts(frontier=False, error_total=0.1).to_json())
+    assert output["frontier"] is None
 
 
 # --- Input checks ---
@@ -124,16 +135,27 @@ def test_max_physical_qubits_input(estimate, value, error):
         estimate(frontier=False, error_total=0.1, max_physical_qubits=value)
 
 
-@pytest.mark.parametrize(
-    ("counts", "match"),
-    [
-        (LogicalCounts(0, 10, 10), "number of qubits"),
-        (LogicalCounts(10, 10, 0), "number of CCX"),
-    ],
-)
-def test_logical_counts_zero(counts, match):
-    with pytest.raises(ValueError, match=match):
-        estimate_logical_counts(counts, frontier=False, error_total=0.1)
+def test_logical_counts_zero_qubits():
+    with pytest.raises(ValueError, match="number of qubits"):
+        estimate_logical_counts(LogicalCounts(0, 10, 10), frontier=False, error_total=0.1)
+
+
+def test_logical_counts_without_ccx_needs_no_factory():
+    result = estimate_logical_counts(LogicalCounts(10, 10, 0), frontier=False, error_total=0.1)
+    assert result.estimate.parameters.factories == 0
+    assert result.estimate.parameters.factories_distance is None
+    assert result.estimate.parameters.factories_alpha2 is None
+
+
+@pytest.mark.parametrize("max_physical_qubits", [None, 10**9])
+def test_budget_too_small(max_physical_qubits):
+    with pytest.raises(ValueError, match="error budget"):
+        estimate_logical_counts(
+            COUNTS,
+            frontier=False,
+            error_budget=ErrorBudget(1e-30, 0.1, 0.0),
+            max_physical_qubits=max_physical_qubits,
+        )
 
 
 @pytest.mark.parametrize(
