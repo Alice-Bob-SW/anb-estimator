@@ -54,7 +54,11 @@ def count_resources(
     num_qubits = _round(get_cost_value(bloq, QubitCount()), "Qubit")
 
     _, sigma = bloq.call_graph(graph_generalizer)
-    dict_sigma = {str(k): v for k, v in sigma.items()}
+    # Distinct bloq keys can share the same string name (e.g. C[CNOT] with cv=0 vs cv=1).
+    dict_sigma: dict[str, Any] = {}
+    for k, v in sigma.items():
+        name = str(k)
+        dict_sigma[name] = dict_sigma[name] + v if name in dict_sigma else v
 
     num_cx = 0
     num_ccx = 0
